@@ -5,6 +5,10 @@ import subprocess
 import ctypes
 import time
 import webbrowser
+import socket
+import struct
+import math
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # تلاش برای وارد کردن psutil برای مانیتورینگ دقیق شبکه
 try:
@@ -17,7 +21,7 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QLineEdit, QFrame, QMessageBox,
     QDialog, QCheckBox, QScrollArea, QGridLayout, QSpinBox,
-    QGraphicsDropShadowEffect
+    QGraphicsDropShadowEffect, QGraphicsOpacityEffect
 )
 from PyQt6.QtCore import (
     Qt, QTimer, QPointF, pyqtSignal, QThread, QRect, QPoint, QEvent,
@@ -42,7 +46,7 @@ LANG = {
         "category": "Category",
         "adapter": "Network Adapter",
         "dns": "DNS Server",
-        "test_btn": "Ping Test",
+        "test_btn": "DNS Test",
         "monitor_btn": "Traffic Monitor",
         "dev_btn": "Developer",
         "status_inactive": "Status: Inactive",
@@ -69,7 +73,7 @@ LANG = {
         "add_btn": "Save DNS",
         "cancel": "Cancel",
         "close": "Close",
-        "test_title": "DNS Ping & Stability Analyzer",
+        "test_title": "DNS Performance Lab",
         "duration": "Test Duration:",
         "start_test": "Start Test",
         "stop_test": "Stop Test",
@@ -87,21 +91,37 @@ LANG = {
         "msg_del_def": "Default DNS entries cannot be deleted.",
         "msg_sure": "Are you sure you want to delete",
         "sec": "sec",
-        "ping": "Ping",
+        "ping": "Latency",
         "avg": "Avg",
-        "global_avg": "Global Average Ping:",
         "view_mode": "Graph Mode:",
         "separate": "Separate Cards",
         "combined": "Combined Overlay",
         "admin_warn": "Administrator privileges required — DNS changes will not apply without elevated access.",
-        "zoom_hint": "Drag Bottom (Time) & Left (Ping) sliders to zoom • Drag selection to pan • Right-Click to reset"
+        "zoom_hint": "Drag the bottom (time) and left (latency) handles to zoom • Drag the range to pan • Right-click to reset",
+        "test_subtitle": "Live resolver benchmark with real DNS queries",
+        "servers": "DNS SERVERS",
+        "select_all": "Select all",
+        "clear_all": "Clear all",
+        "test_config": "TEST SETTINGS",
+        "selected_stat": "SELECTED",
+        "online_stat": "RESPONDING",
+        "average_stat": "AVERAGE LATENCY",
+        "ready": "READY",
+        "testing": "TESTING",
+        "completed": "COMPLETED",
+        "waiting": "Choose DNS servers and start a test to see live results",
+        "query_hint": "Real DNS query · UDP port 53 · example.com (not ICMP ping)",
+        "offline": "NO REPLY",
+        "waiting_short": "WAIT",
+        "empty_selection": "Select at least one DNS server to begin.",
+        "global_avg": "Average DNS latency:"
     },
     "fa": {
         "title": "چمپ دی‌ان‌اس",
         "category": "دسته‌بندی",
         "adapter": "آداپتور شبکه",
         "dns": "سرور DNS",
-        "test_btn": "تست پینگ",
+        "test_btn": "تست DNS",
         "monitor_btn": "مانیتور ترافیک",
         "dev_btn": "سازنده",
         "status_inactive": "وضعیت: غیرفعال",
@@ -128,7 +148,7 @@ LANG = {
         "add_btn": "ذخیره DNS",
         "cancel": "لغو",
         "close": "بستن",
-        "test_title": "تحلیلگر تست و پایداری پینگ DNS",
+        "test_title": "آزمایشگاه عملکرد DNS",
         "duration": "مدت زمان تست:",
         "start_test": "شروع تست",
         "stop_test": "توقف تست",
@@ -146,14 +166,30 @@ LANG = {
         "msg_del_def": "حذف موارد پیش‌فرض امکان‌پذیر نیست.",
         "msg_sure": "آیا از حذف این مورد اطمینان دارید:",
         "sec": "ثانیه",
-        "ping": "پینگ",
+        "ping": "تأخیر",
         "avg": "میانگین",
-        "global_avg": "میانگین کلی پینگ:",
         "view_mode": "نوع نمایش نمودار:",
         "separate": "کارت‌های مجزا",
         "combined": "نمودار ترکیبی",
         "admin_warn": "برنامه با دسترسی Administrator اجرا نشده است — تغییر DNS انجام نخواهد شد.",
-        "zoom_hint": "کشیدن دستگیره‌های پایین (زمان) و چپ (پینگ): زوم • کشیدن وسط: جابجایی • راست‌کلیک: بازنشانی"
+        "zoom_hint": "دستگیره پایین (زمان) و چپ (تأخیر) برای زوم • کشیدن بازه برای جابه‌جایی • راست‌کلیک برای بازنشانی",
+        "test_subtitle": "آزمایش زنده سرورها با درخواست واقعی DNS",
+        "servers": "سرورهای DNS",
+        "select_all": "انتخاب همه",
+        "clear_all": "لغو انتخاب",
+        "test_config": "تنظیمات آزمایش",
+        "selected_stat": "انتخاب‌شده",
+        "online_stat": "پاسخ‌گو",
+        "average_stat": "میانگین تأخیر",
+        "ready": "آماده",
+        "testing": "در حال آزمایش",
+        "completed": "پایان‌یافته",
+        "waiting": "سرورهای DNS را انتخاب کنید و آزمایش را شروع کنید",
+        "query_hint": "درخواست واقعی DNS · UDP پورت ۵۳ · example.com (بدون اتکا به ICMP)",
+        "offline": "بی‌پاسخ",
+        "waiting_short": "منتظر",
+        "empty_selection": "برای شروع، حداقل یک سرور DNS انتخاب کنید.",
+        "global_avg": "میانگین تأخیر DNS:"
     }
 }
 
@@ -901,16 +937,17 @@ class AddDnsDockedPanel(DockedSidePanel):
 
 
 # ==========================================
-# پنجره متصل تنظیمات (پایین پنجره اصلی)
+# پنجره تنظیمات متصل به سمت راست (زیر Developer یا Network Monitoring)
 # ==========================================
 class SettingsDockedPanel(DockedSidePanel):
     settings_saved = pyqtSignal(str, object)
 
     def __init__(self, main_window, categories, current_lang):
-        super().__init__(main_window, "bottom", LANG[current_lang]["set_title"], current_lang)
-        self.match_main_width = True
-        self.setMinimumSize(360, 215)
-        self.resize(main_window.width(), 235)
+        super().__init__(main_window, "right", LANG[current_lang]["set_title"], current_lang)
+        self.match_main_width = False
+        self.match_main_height = False
+        self.setMinimumSize(320, 215)
+        self.resize(395, 235)
         self.deleted_cat = None
 
         lbl_lang = QLabel(self.texts["language"])
@@ -955,6 +992,105 @@ class SettingsDockedPanel(DockedSidePanel):
         save_btn.setObjectName("ConnectBtn")
         save_btn.clicked.connect(self.accept_settings)
         self.body_layout.addWidget(save_btn)
+
+    def _visible_developer_panel(self):
+        """پنل سازنده‌ای که تنظیمات در صورت وجود، زیر آن قرار می‌گیرد."""
+        panel = getattr(self.main_window, "developer_panel", None)
+        if (
+            panel is not None
+            and panel.isVisible()
+            and not getattr(panel, "_is_closing_animated", False)
+        ):
+            return panel
+        return None
+
+    def _visible_traffic_panel(self):
+        """در نبود Developer، تنظیمات در صورت باز بودن زیر مانیتورینگ می‌آید."""
+        panel = getattr(self.main_window, "traffic_panel", None)
+        if (
+            panel is not None
+            and panel.isVisible()
+            and not getattr(panel, "_is_closing_animated", False)
+        ):
+            return panel
+        return None
+
+    def _stack_anchor(self):
+        # ترتیب عمودی پنل‌های سمت راست: مانیتورینگ، سازنده، تنظیمات.
+        developer = self._visible_developer_panel()
+        if developer is not None:
+            return developer
+        return self._visible_traffic_panel()
+
+    def _ensure_main_room(self, width: int, height: int):
+        """فضای افقی و عمودی لازم برای کل ستون سمت راست را تضمین می‌کند."""
+        # تنظیمات همواره سمت راست است؛ این فراخوانی پنجره اصلی را در صورت
+        # نیاز به چپ می‌برد تا هیچ بخشی از پنل وارد محدوده پنجره اصلی نشود.
+        super()._ensure_main_room(width, height)
+
+        developer = self._visible_developer_panel()
+        if developer is not None:
+            # Developer خودش جایگاه زیر مانیتورینگ را مدیریت می‌کند.
+            developer._ensure_main_room(developer.width(), developer.height())
+
+        anchor = self._stack_anchor()
+        if anchor is None:
+            return
+
+        screen = self.main_window.screen() or QApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
+        anchor_target = anchor._compute_target_rect()
+        settings_top = anchor_target.bottom() + 1 + self.gap
+        overflow = settings_top + height - 1 - avail.bottom()
+
+        if overflow > 0:
+            main_geo = self.main_window.frameGeometry()
+            available_shift = max(0, main_geo.top() - avail.top())
+            shift = min(overflow, available_shift)
+            if shift:
+                self.main_window.move(main_geo.left(), main_geo.top() - shift)
+
+    def _compute_target_rect(self) -> QRect:
+        """تنظیمات را همیشه سمت راست و زیر آخرین پنل بازِ ستون قرار می‌دهد."""
+        screen = self.main_window.screen() or QApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
+        main_geo = self.main_window.frameGeometry()
+
+        anchor = self._stack_anchor()
+        if anchor is not None:
+            anchor_geo = anchor._compute_target_rect()
+            x = max(main_geo.right() + 1 + self.gap, anchor_geo.left())
+            width = self.user_custom_width or anchor_geo.width()
+            y = anchor_geo.bottom() + 1 + self.gap
+        else:
+            # وقتی Developer و Monitoring بسته‌اند، تنظیمات در بالای سمت راست
+            # و هم‌تراز با پنجره اصلی نمایش داده می‌شود؛ هرگز پایین پنجره نمی‌آید.
+            x = main_geo.right() + 1 + self.gap
+            width = self.user_custom_width or self.width()
+            y = main_geo.top()
+
+        width = max(1, min(width, avail.right() - x + 1))
+        height = self.user_custom_height if self.user_custom_height else self.height()
+        height = max(1, min(height, avail.height() - 30))
+        y = max(avail.top(), min(y, avail.bottom() - height + 1))
+
+        return QRect(x, y, width, height)
+
+    def sync_position(self):
+        """همگام‌سازی تنظیمات با ستون سمت راست و حفظ فاصله بدون هم‌پوشانی."""
+        if not self.main_window or not self.isVisible():
+            return
+        if self._position_animation_pending or self._position_syncing:
+            return
+        if self.anim_group and self.anim_group.state() == QPropertyAnimation.State.Running:
+            return
+
+        self._position_syncing = True
+        try:
+            self._ensure_main_room(self.width(), self.height())
+        finally:
+            self._position_syncing = False
+        super().sync_position()
 
     def do_delete(self):
         if self.cat_combo.isEnabled():
@@ -1218,10 +1354,13 @@ class TrafficMonitorDialog(DockedSidePanel):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        # هنگام تغییر عرض پنل مانیتورینگ، عرض پنل سازنده هم با آن هماهنگ شود.
-        dev_panel = getattr(self.main_app, "bottom_panel", None)
+        # هنگام تغییر اندازه مانیتورینگ، پنل سازنده و تنظیماتِ زیر آن هماهنگ شوند.
+        dev_panel = getattr(self.main_app, "developer_panel", None)
         if isinstance(dev_panel, DeveloperDockedPanel) and dev_panel.isVisible():
             dev_panel.sync_position()
+        settings_panel = getattr(self.main_app, "settings_panel", None)
+        if isinstance(settings_panel, SettingsDockedPanel) and settings_panel.isVisible():
+            settings_panel.sync_position()
 
     def closeEvent(self, event):
         self.timer.stop()
@@ -1249,6 +1388,54 @@ class ZoomableGraphBase(QFrame):
 
         self.active_handle = None
         self.last_mouse_pos = None
+
+        # دکمه بزرگ‌نمایی نمودار
+        self.expand_button = QPushButton("⛶", self)
+        self.expand_button.setFixedSize(32, 27)
+        self.expand_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.expand_button.setToolTip("Maximize chart / باز کردن نمودار در اندازه بزرگ")
+        self.expand_button.setStyleSheet(
+            "QPushButton { background: rgba(34,37,48,220); color: #DCE4F2; "
+            "border: 1px solid #465066; border-radius: 7px; font-size: 16px; font-weight: 700; padding: 0; }"
+            "QPushButton:hover { background: rgba(0,229,255,35); color: #00E5FF; border: 1px solid #00E5FF; }"
+        )
+        self.expand_button.clicked.connect(self.toggle_maximize)
+
+        # برچسب شناور نام DNS با تأخیر و انیمیشن
+        self.hover_badge = QLabel(self)
+        self.hover_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.hover_badge.setStyleSheet(
+            "QLabel { background: rgba(10,13,20,238); color: #F3F4F8; "
+            "border: 1px solid #00E5FF; border-radius: 8px; padding: 6px 11px; "
+            "font-size: 10px; font-weight: 800; }"
+        )
+        self.hover_badge.hide()
+        self.hover_opacity = QGraphicsOpacityEffect(self.hover_badge)
+        self.hover_badge.setGraphicsEffect(self.hover_opacity)
+        self.hover_opacity.setOpacity(0.0)
+        self.hover_timer = QTimer(self)
+        self.hover_timer.setSingleShot(True)
+        self.hover_timer.setInterval(300)
+        self.hover_timer.timeout.connect(self._show_hover_badge)
+        # انیمیشن ترکیبی برچسب شناور: Fade + حرکت عمودی نرم
+        self.hover_fade_animation = QPropertyAnimation(self.hover_opacity, b"opacity", self)
+        self.hover_move_animation = QPropertyAnimation(self.hover_badge, b"pos", self)
+        self.hover_animation = QParallelAnimationGroup(self)
+        self.hover_animation.addAnimation(self.hover_fade_animation)
+        self.hover_animation.addAnimation(self.hover_move_animation)
+        self.hover_animation.finished.connect(self._on_hover_animation_finished)
+        self._hover_position = QPoint()
+        self._hover_target_position = QPoint()
+        self._hover_text = ""
+        self._hover_color = TEXT_PRIMARY
+        self._hover_fading_out = False
+
+        # اطلاعات لازم برای انتقال موقت نمودار به پنجره بزرگ‌نمایی
+        self._max_dialog = None
+        self._maximized_parent = None
+        self._maximized_layout = None
+        self._maximized_index = -1
+        self._original_min_height = self.minimumHeight()
 
     def get_slider_rects(self):
         w, h = self.width(), self.height()
@@ -1304,9 +1491,17 @@ class ZoomableGraphBase(QFrame):
             self.active_handle = None
 
     def mouseMoveEvent(self, event):
-        if not self.active_handle or not self.last_mouse_pos:
-            return
         pos = event.pos()
+        if self.active_handle:
+            self.hover_timer.stop()
+            self._fade_hover_badge(False)
+        else:
+            self._schedule_hover_badge(pos)
+
+        if not self.active_handle or not self.last_mouse_pos:
+            super().mouseMoveEvent(event)
+            return
+
         dx = pos.x() - self.last_mouse_pos.x()
         dy = pos.y() - self.last_mouse_pos.y()
         self.last_mouse_pos = pos
@@ -1343,6 +1538,187 @@ class ZoomableGraphBase(QFrame):
                 self.y_end += dy_norm
 
         self.update()
+
+    def _hover_name_at(self, pos):
+        """نام قابل نمایش هنگام مکث نشانگر روی نمودار؛ در کلاس‌های فرزند پیاده‌سازی می‌شود."""
+        return None
+
+    def _schedule_hover_badge(self, pos):
+        hover_info = self._hover_name_at(pos)
+        if not hover_info:
+            self.hover_timer.stop()
+            self._fade_hover_badge(False)
+            return
+
+        # کلاس‌های نمودار نام و رنگ منحنی را با هم برمی‌گردانند.
+        # برای سازگاری، مقدار رشته‌ای ساده نیز پشتیبانی می‌شود.
+        if isinstance(hover_info, (tuple, list)):
+            text = hover_info[0] if hover_info else ""
+            color = hover_info[1] if len(hover_info) > 1 else TEXT_PRIMARY
+        else:
+            text = hover_info
+            color = TEXT_PRIMARY
+
+        if not text:
+            self.hover_timer.stop()
+            self._fade_hover_badge(False)
+            return
+
+        self._hover_position = QPoint(pos)
+        self._hover_text = str(text)
+        self._hover_color = str(color or TEXT_PRIMARY)
+        self.hover_timer.start(300)
+
+    def _show_hover_badge(self):
+        if not self._hover_text or not self.rect().contains(self._hover_position):
+            return
+        accent = self._hover_color
+        self.hover_badge.setStyleSheet(
+            "QLabel {"
+            " background: rgba(10, 13, 20, 244);"
+            f" color: {accent};"
+            f" border: 1px solid {accent};"
+            " border-radius: 8px; padding: 6px 11px;"
+            " font-size: 10px; font-weight: 800;"
+            "}"
+        )
+        self.hover_badge.setText(self._hover_text)
+        self.hover_badge.adjustSize()
+        badge_w = self.hover_badge.width()
+        badge_h = self.hover_badge.height()
+        x = self._hover_position.x() - badge_w // 2
+        y = self._hover_position.y() - badge_h - 13
+        if y < 5:
+            y = min(self.height() - badge_h - 5, self._hover_position.y() + 14)
+        x = max(5, min(x, self.width() - badge_w - 5))
+        self._hover_target_position = QPoint(x, y)
+        self._fade_hover_badge(True)
+        self.hover_badge.raise_()
+        self.expand_button.raise_()
+
+    def _fade_hover_badge(self, visible):
+        """نمایش/محو برچسب با حرکت نرم، نه ظاهر و ناپدیدشدن ناگهانی."""
+        if not visible and not self.hover_badge.isVisible():
+            return
+
+        was_running = self.hover_animation.state() == QPropertyAnimation.State.Running
+        current_pos = QPoint(self.hover_badge.pos())
+        current_opacity = self.hover_opacity.opacity()
+        self.hover_animation.stop()
+        self._hover_fading_out = not visible
+
+        if visible:
+            if not self.hover_badge.isVisible():
+                # شروع کمی پایین‌تر و شفاف؛ سپس حرکت به نقطه نهایی همراه Fade In
+                self.hover_opacity.setOpacity(0.0)
+                current_opacity = 0.0
+                current_pos = self._hover_target_position + QPoint(0, 9)
+                self.hover_badge.move(current_pos)
+                self.hover_badge.show()
+                self.hover_badge.raise_()
+                move_duration = 360
+                fade_duration = 340
+            else:
+                move_duration = 230 if was_running else 190
+                fade_duration = 260
+            end_pos = QPoint(self._hover_target_position)
+            end_opacity = 1.0
+            easing = QEasingCurve.Type.OutCubic
+        else:
+            move_duration = 190
+            fade_duration = 210
+            end_pos = current_pos + QPoint(0, -5)
+            end_opacity = 0.0
+            easing = QEasingCurve.Type.InCubic
+
+        self.hover_fade_animation.setDuration(fade_duration)
+        self.hover_fade_animation.setEasingCurve(easing)
+        self.hover_fade_animation.setStartValue(current_opacity)
+        self.hover_fade_animation.setEndValue(end_opacity)
+
+        self.hover_move_animation.setDuration(move_duration)
+        self.hover_move_animation.setEasingCurve(easing)
+        self.hover_move_animation.setStartValue(current_pos)
+        self.hover_move_animation.setEndValue(end_pos)
+        self.hover_animation.start()
+
+    def _on_hover_animation_finished(self):
+        if self._hover_fading_out:
+            self.hover_badge.hide()
+            self._hover_fading_out = False
+
+    def leaveEvent(self, event):
+        self.hover_timer.stop()
+        self._fade_hover_badge(False)
+        super().leaveEvent(event)
+
+    def resizeEvent(self, event):
+        self.expand_button.move(max(8, self.width() - self.expand_button.width() - 10), 8)
+        self.expand_button.raise_()
+        super().resizeEvent(event)
+
+    def toggle_maximize(self):
+        """نمودار را در پنجره مستقل و بزرگ نشان می‌دهد و با بستن پنجره بازمی‌گرداند."""
+        if self._max_dialog is not None and self._max_dialog.isVisible():
+            self._max_dialog.close()
+            return
+
+        parent = self.parentWidget()
+        layout = parent.layout() if parent else None
+        index = layout.indexOf(self) if layout else -1
+        if layout is None or index < 0:
+            return
+
+        self._maximized_parent = parent
+        self._maximized_layout = layout
+        self._maximized_index = index
+        self._original_min_height = self.minimumHeight()
+        layout.removeWidget(self)
+
+        title = getattr(self, "name", "DNS Performance")
+        dialog = QDialog(self.window(), Qt.WindowType.Window)
+        dialog.setWindowTitle(f"{title} — DNS Chart")
+        dialog.setMinimumSize(720, 420)
+        dialog.resize(max(900, self.width() + 100), max(560, self.height() + 180))
+        dialog.setStyleSheet(f"QDialog {{ background: {DARK_BG}; color: {TEXT_PRIMARY}; }}")
+        dialog_layout = QVBoxLayout(dialog)
+        dialog_layout.setContentsMargins(12, 12, 12, 12)
+        dialog_layout.addWidget(self)
+
+        self.setMinimumHeight(max(420, self._original_min_height))
+        self.expand_button.setText("↙")
+        self.expand_button.setToolTip("Restore chart / بازگرداندن اندازه نمودار")
+        self._max_dialog = dialog
+        dialog.finished.connect(self._restore_from_maximized)
+        dialog.show()
+
+    def _restore_from_maximized(self, *_args):
+        dialog = self._max_dialog
+        if dialog is None:
+            return
+        dialog_layout = dialog.layout()
+        if dialog_layout:
+            dialog_layout.removeWidget(self)
+
+        parent = self._maximized_parent
+        layout = self._maximized_layout
+        if parent is not None and layout is not None:
+            self.setParent(parent)
+            self.setMinimumHeight(self._original_min_height)
+            insert_at = max(0, min(self._maximized_index, layout.count()))
+            layout.insertWidget(insert_at, self)
+        self.expand_button.setText("⛶")
+        self.expand_button.setToolTip("Maximize chart / باز کردن نمودار در اندازه بزرگ")
+
+        self._max_dialog = None
+        self._maximized_parent = None
+        self._maximized_layout = None
+        self._maximized_index = -1
+        dialog.deleteLater()
+
+    def close_maximized(self):
+        if self._max_dialog is not None:
+            self._max_dialog.close()
 
     def mouseReleaseEvent(self, event):
         self.active_handle = None
@@ -1387,48 +1763,111 @@ class ZoomableGraphBase(QFrame):
 # تست پینگ (گراف‌ها و پنل متصل به سمت چپ)
 # ==========================================
 class PingWorker(QThread):
+    """اندازه‌گیری زمان پاسخ واقعی DNS از طریق UDP/53، نه ICMP ping."""
     result_signal = pyqtSignal(str, float, float)
+    status_signal = pyqtSignal(str, int, int)
     finished_signal = pyqtSignal()
 
     def __init__(self, dns_dict, duration):
         super().__init__()
-        self.dns_dict = dns_dict
+        self.dns_dict = {}
+        for name, value in dns_dict.items():
+            if isinstance(value, (list, tuple)):
+                addresses = [str(ip).strip() for ip in value if str(ip).strip()]
+            else:
+                addresses = [str(value).strip()] if str(value).strip() else []
+            self.dns_dict[name] = addresses
         self.duration = duration
         self.running = True
         self.start_time = None
+        self.timeout = 1.25
+        self.query_domain = "example.com"
+
+    @staticmethod
+    def query_dns(ip, domain="example.com", timeout=1.25):
+        """یک درخواست A واقعی می‌فرستد و زمان دریافت پاسخ معتبر DNS را برمی‌گرداند."""
+        sock = None
+        try:
+            # این پنل در حال حاضر آدرس‌های IPv4 را می‌سنجد.
+            socket.inet_aton(ip)
+            query_id = int.from_bytes(os.urandom(2), "big")
+            qname = b"".join(
+                bytes((len(part),)) + part.encode("ascii")
+                for part in domain.rstrip(".").split(".")
+            ) + b"\x00"
+            header = struct.pack("!HHHHHH", query_id, 0x0100, 1, 0, 0, 0)
+            question = qname + struct.pack("!HH", 1, 1)  # A / IN
+            packet = header + question
+
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(timeout)
+            started = time.perf_counter()
+            sock.sendto(packet, (ip, 53))
+            response, responder = sock.recvfrom(2048)
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+
+            if responder[0] != ip or len(response) < 12:
+                return None
+            response_id, flags = struct.unpack("!HH", response[:4])
+            if response_id != query_id or not (flags & 0x8000):
+                return None
+            # پاسخ موفق (NOERROR) و پاسخ معتبر ناموجود (NXDOMAIN) هر دو نشان می‌دهند
+            # که سرویس DNS درخواست را دریافت و پاسخ داده است.
+            if (flags & 0x000F) not in (0, 3):
+                return None
+            return max(0.01, elapsed_ms)
+        except (OSError, ValueError, UnicodeError, struct.error):
+            return None
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
 
     def run(self):
-        self.start_time = time.time()
-        while self.running and (time.time() - self.start_time) < self.duration:
-            loop_start = time.time()
-            for name, ip in self.dns_dict.items():
-                if not self.running:
-                    break
-                ping_val = self.do_ping(ip)
-                elapsed_time = time.time() - self.start_time
-                self.result_signal.emit(name, ping_val, elapsed_time)
+        self.start_time = time.monotonic()
+        targets = [
+            (name, ip)
+            for name, addresses in self.dns_dict.items()
+            for ip in addresses
+        ]
+        if not targets:
+            self.finished_signal.emit()
+            return
 
-            elapsed = time.time() - loop_start
-            if elapsed < 1.0 and self.running:
-                time.sleep(1.0 - elapsed)
+        # همه آدرس‌ها موازی بررسی می‌شوند تا تعداد زیاد DNSها باعث تست بسیار کند نشود.
+        worker_count = max(1, min(32, len(targets)))
+        with ThreadPoolExecutor(max_workers=worker_count) as pool:
+            while self.running and (time.monotonic() - self.start_time) < self.duration:
+                loop_start = time.monotonic()
+                futures = {
+                    pool.submit(self.query_dns, ip, self.query_domain, self.timeout): (name, ip)
+                    for name, ip in targets
+                }
+                responses = {name: [] for name in self.dns_dict}
+
+                for future in as_completed(futures):
+                    name, _ip = futures[future]
+                    try:
+                        latency = future.result()
+                    except Exception:
+                        latency = None
+                    if latency is not None:
+                        responses[name].append(latency)
+
+                elapsed_time = time.monotonic() - self.start_time
+                for name, addresses in self.dns_dict.items():
+                    successful = responses.get(name, [])
+                    self.status_signal.emit(name, len(successful), len(addresses))
+                    latency_value = sum(successful) / len(successful) if successful else -1.0
+                    self.result_signal.emit(name, latency_value, elapsed_time)
+
+                elapsed = time.monotonic() - loop_start
+                if elapsed < 1.0 and self.running:
+                    self.msleep(int((1.0 - elapsed) * 1000))
+
         self.finished_signal.emit()
-
-    def do_ping(self, ip):
-        try:
-            sinfo = subprocess.STARTUPINFO()
-            sinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            output = subprocess.check_output(
-                f"ping -n 1 -w 1000 {ip}",
-                shell=True,
-                text=True,
-                startupinfo=sinfo,
-            )
-            if "time=" in output:
-                time_str = output.split("time=")[1].split("ms")[0]
-                return float(time_str)
-        except Exception:
-            pass
-        return 1000.0
 
 
 class SingleDnsGraph(ZoomableGraphBase):
@@ -1442,7 +1881,14 @@ class SingleDnsGraph(ZoomableGraphBase):
         self.data = []
         self.m_top = 60
 
+    def _hover_name_at(self, pos):
+        if self.m_x <= pos.x() <= self.width() - 16 and self.m_top <= pos.y() <= self.height() - self.m_y:
+            return self.name, self.color
+        return None
+
     def add_data(self, ping, t):
+        if ping is None or ping < 0:
+            return
         self.data.append((t, ping))
         min_allowed = max(0.0, t - self.duration)
         self.data = [(tt, pp) for (tt, pp) in self.data if tt >= min_allowed]
@@ -1572,6 +2018,8 @@ class CombinedDnsGraph(ZoomableGraphBase):
         self.m_top = 36
 
     def add_data(self, name, ping, t):
+        if ping is None or ping < 0:
+            return
         if name in self.dns_data:
             self.dns_data[name]["data"].append((t, ping))
             min_allowed = max(0.0, t - self.duration)
@@ -1584,6 +2032,53 @@ class CombinedDnsGraph(ZoomableGraphBase):
         if name in self.dns_data:
             self.dns_data[name]["visible"] = is_visible
             self.update()
+
+    def _hover_name_at(self, pos):
+        w, h = self.width(), self.height()
+        if not (self.m_x <= pos.x() <= w - 16 and self.m_top <= pos.y() <= h - self.m_y):
+            return None
+
+        t_min, t_max, p_min, p_max = self.get_view_bounds()
+        cw = max(1, w - self.m_x - 16)
+        ch = max(1, h - self.m_y - self.m_top)
+
+        def to_screen(t, value):
+            x = self.m_x + (t - t_min) / max(t_max - t_min, 0.001) * cw
+            y = (h - self.m_y) - (value - p_min) / max(p_max - p_min, 0.001) * ch
+            return x, y
+
+        cursor_x, cursor_y = pos.x(), pos.y()
+        best_name = None
+        best_color = TEXT_PRIMARY
+        best_distance = float("inf")
+
+        for name, info in self.dns_data.items():
+            if not info["visible"] or not info["data"]:
+                continue
+            points = [to_screen(t, value) for t, value in info["data"] if t_min - 1 <= t <= t_max + 1]
+            if not points:
+                continue
+
+            if len(points) == 1:
+                px, py = points[0]
+                curve_distance = math.hypot(cursor_x - px, cursor_y - py)
+            else:
+                curve_distance = float("inf")
+                for (x1, y1), (x2, y2) in zip(points, points[1:]):
+                    dx, dy = x2 - x1, y2 - y1
+                    denom = dx * dx + dy * dy
+                    ratio = 0.0 if denom <= 0 else ((cursor_x - x1) * dx + (cursor_y - y1) * dy) / denom
+                    ratio = max(0.0, min(1.0, ratio))
+                    nearest_x = x1 + ratio * dx
+                    nearest_y = y1 + ratio * dy
+                    curve_distance = min(curve_distance, math.hypot(cursor_x - nearest_x, cursor_y - nearest_y))
+
+            if curve_distance < best_distance:
+                best_distance = curve_distance
+                best_name = name
+                best_color = info.get("color", TEXT_PRIMARY)
+
+        return (best_name, best_color) if best_name and best_distance <= 42 else None
 
     def get_raw_data_bounds(self):
         all_pings = []
@@ -1704,12 +2199,12 @@ class CombinedDnsGraph(ZoomableGraphBase):
 
 
 class PingTestDialog(DockedSidePanel):
-    """پنل تحلیلگر تست پینگ — متصل و ریسپانسیو در سمت چپ پنجره اصلی"""
+    """پنل حرفه‌ای سنجش پاسخ‌گویی و تأخیر DNS."""
     def __init__(self, main_window, categories, current_cat, current_lang):
         super().__init__(main_window, "left", LANG[current_lang]["test_title"], current_lang)
         self.match_main_height = True
         self.setMinimumSize(540, 480)
-        self.resize(670, main_window.height())
+        self.resize(690, main_window.height())
 
         self.categories = categories
         self.current_cat = current_cat
@@ -1721,189 +2216,571 @@ class PingTestDialog(DockedSidePanel):
             "#FF5C72", "#FF9F1C", "#2EC4B6", "#F8F9FA"
         ]
         self.latest_pings = {}
+        self.dns_status = {}
+        self.dns_checks = {}
+        self.status_labels = {}
+        self._intro_widgets = []
+        self._intro_effects = []
+        self._content_animations = []
+        self._test_widget_animations = []
+
+        self.body_layout.setSpacing(12)
+
+        # هدر پنل
+        hero = QFrame()
+        hero.setObjectName("TestHero")
+        hero.setStyleSheet(
+            f"QFrame#TestHero {{ background-color: #171B25; border: 1px solid #30384A; border-radius: 12px; }}"
+            f"QLabel#TestHeroTitle {{ color: {TEXT_PRIMARY}; font-size: 15px; font-weight: 800; }}"
+            f"QLabel#TestHeroSubtitle {{ color: {TEXT_SECONDARY}; font-size: 10px; }}"
+            f"QLabel#TestStatusBadge {{ background: rgba(57,255,20,0.10); color: {NEON_GREEN}; "
+            f"border: 1px solid rgba(57,255,20,0.30); border-radius: 9px; padding: 5px 10px; "
+            f"font-size: 10px; font-weight: 800; }}"
+        )
+        hero_lay = QHBoxLayout(hero)
+        hero_lay.setContentsMargins(15, 10, 15, 10)
+        hero_lay.setSpacing(12)
+
+        hero_text = QVBoxLayout()
+        hero_text.setSpacing(3)
+        hero_title = QLabel("DNS Performance Lab" if current_lang == "en" else "آزمایشگاه عملکرد DNS")
+        hero_title.setObjectName("TestHeroTitle")
+        hero_subtitle = QLabel(self.texts["test_subtitle"])
+        hero_subtitle.setObjectName("TestHeroSubtitle")
+        hero_text.addWidget(hero_title)
+        hero_text.addWidget(hero_subtitle)
+        hero_lay.addLayout(hero_text, stretch=1)
+
+        self.lbl_test_state = QLabel(self.texts["ready"])
+        self.lbl_test_state.setObjectName("TestStatusBadge")
+        self.lbl_test_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hero_lay.addWidget(self.lbl_test_state, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.body_layout.addWidget(hero)
 
         content_row = QHBoxLayout()
         content_row.setSpacing(12)
 
+        # ستون انتخاب DNS و تنظیمات
         left_panel = QFrame()
-        left_panel.setObjectName("PanelFrame")
-        left_panel.setFixedWidth(205)
+        left_panel.setObjectName("DnsSelectorPanel")
+        left_panel.setFixedWidth(224)
+        left_panel.setStyleSheet(
+            f"QFrame#DnsSelectorPanel {{ background: {DARK_CARD}; border: 1px solid {BORDER_COLOR}; border-radius: 12px; }}"
+            f"QFrame#DnsChoiceRow {{ background: #1D202A; border: 1px solid #2B3040; border-radius: 8px; }}"
+            f"QFrame#DnsChoiceRow:hover {{ border: 1px solid #46536A; background: #222735; }}"
+            f"QCheckBox#DnsCheck {{ color: {TEXT_PRIMARY}; font-size: 11px; font-weight: 700; spacing: 6px; }}"
+            f"QLabel#DnsIp {{ color: {TEXT_SECONDARY}; font-family: Consolas; font-size: 8px; border: none; }}"
+            f"QLabel#DnsState {{ color: {TEXT_SECONDARY}; background: #292E3A; border-radius: 6px; padding: 3px 6px; "
+            f"font-size: 8px; font-weight: 800; border: none; }}"
+            f"QLabel#DnsSectionTitle {{ color: {TEXT_SECONDARY}; font-size: 10px; font-weight: 800; border: none; }}"
+            f"QFrame#TestSettingsCard {{ background: #171A22; border: 1px solid {BORDER_COLOR}; border-radius: 9px; }}"
+            f"QPushButton#MiniSelectBtn {{ background: #252A36; color: {TEXT_SECONDARY}; border: 1px solid #343B4C; "
+            f"border-radius: 6px; padding: 5px 7px; font-size: 9px; font-weight: 700; }}"
+            f"QPushButton#MiniSelectBtn:hover {{ color: {NEON_BLUE}; border: 1px solid {NEON_BLUE}; }}"
+        )
         l_lay = QVBoxLayout(left_panel)
-        l_lay.setContentsMargins(12, 12, 12, 12)
+        l_lay.setContentsMargins(10, 12, 10, 10)
         l_lay.setSpacing(8)
 
-        lbl_cat = QLabel(f"{self.texts['category']}: {current_cat}")
-        lbl_cat.setStyleSheet(f"color: {NEON_GREEN}; font-weight: bold;")
-        l_lay.addWidget(lbl_cat)
+        section_row = QHBoxLayout()
+        lbl_servers = QLabel(self.texts["servers"])
+        lbl_servers.setObjectName("DnsSectionTitle")
+        section_row.addWidget(lbl_servers)
+        section_row.addStretch()
+        self.lbl_selected_count = QLabel("0")
+        self.lbl_selected_count.setStyleSheet(f"color: {NEON_BLUE}; font-size: 10px; font-weight: 800; border: none;")
+        section_row.addWidget(self.lbl_selected_count)
+        l_lay.addLayout(section_row)
+
+        select_row = QHBoxLayout()
+        select_all_btn = QPushButton(self.texts["select_all"])
+        select_all_btn.setObjectName("MiniSelectBtn")
+        select_all_btn.clicked.connect(lambda: self.set_all_dns_selected(True))
+        clear_all_btn = QPushButton(self.texts["clear_all"])
+        clear_all_btn.setObjectName("MiniSelectBtn")
+        clear_all_btn.clicked.connect(lambda: self.set_all_dns_selected(False))
+        select_row.addWidget(select_all_btn)
+        select_row.addWidget(clear_all_btn)
+        l_lay.addLayout(select_row)
 
         scroll_chk = QScrollArea()
         scroll_chk.setWidgetResizable(True)
+        scroll_chk.setFrameShape(QFrame.Shape.NoFrame)
         scroll_chk.setStyleSheet(
-            f"border: 1px solid {BORDER_COLOR}; border-radius: 8px; background: {DARK_BG};"
+            f"QScrollArea {{ background: transparent; border: none; }}"
+            f"QScrollBar:vertical {{ background: #171A22; width: 6px; margin: 2px; }}"
+            f"QScrollBar::handle:vertical {{ background: #3A4152; border-radius: 3px; min-height: 22px; }}"
         )
         chk_container = QWidget()
+        chk_container.setStyleSheet("background: transparent;")
         self.chk_layout = QVBoxLayout(chk_container)
+        self.chk_layout.setContentsMargins(1, 2, 4, 2)
         self.chk_layout.setSpacing(6)
 
         if current_cat in categories:
-            for dns_name in categories[current_cat].keys():
+            for dns_name, dns_ips in categories[current_cat].items():
+                row = QFrame()
+                row.setObjectName("DnsChoiceRow")
+                row_lay = QVBoxLayout(row)
+                row_lay.setContentsMargins(8, 6, 8, 6)
+                row_lay.setSpacing(3)
+                top_lay = QHBoxLayout()
+                top_lay.setContentsMargins(0, 0, 0, 0)
                 chk = QCheckBox(dns_name)
+                chk.setObjectName("DnsCheck")
                 chk.setChecked(True)
                 chk.stateChanged.connect(self.on_dns_selection_changed)
-                self.chk_layout.addWidget(chk)
+                self.dns_checks[dns_name] = chk
+                state_lbl = QLabel(self.texts["waiting_short"])
+                state_lbl.setObjectName("DnsState")
+                state_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                state_lbl.setMinimumWidth(36)
+                self.status_labels[dns_name] = state_lbl
+                top_lay.addWidget(chk, stretch=1)
+                top_lay.addWidget(state_lbl)
+                row_lay.addLayout(top_lay)
+
+                ip_values = [str(ip).strip() for ip in dns_ips if str(ip).strip()]
+                ip_text = "  /  ".join(ip_values) if ip_values else "—"
+                ip_lbl = QLabel(ip_text)
+                ip_lbl.setObjectName("DnsIp")
+                if any(ip.startswith(("10.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")) for ip in ip_values):
+                    row.setToolTip(
+                        "Private-range resolver: it may only respond from supported ISP networks.\n"
+                        "سرور خصوصی است و ممکن است فقط روی شبکه بعضی اپراتورها پاسخ بدهد."
+                    )
+                ip_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                row_lay.addWidget(ip_lbl)
+                self.chk_layout.addWidget(row)
+                self.dns_status[dns_name] = (0, len(ip_values))
+
         self.chk_layout.addStretch()
         scroll_chk.setWidget(chk_container)
-        l_lay.addWidget(scroll_chk)
+        l_lay.addWidget(scroll_chk, stretch=1)
+
+        # کارت تنظیمات تست
+        settings_card = QFrame()
+        settings_card.setObjectName("TestSettingsCard")
+        settings_lay = QVBoxLayout(settings_card)
+        settings_lay.setContentsMargins(9, 9, 9, 9)
+        settings_lay.setSpacing(6)
+
+        lbl_settings = QLabel(self.texts["test_config"])
+        lbl_settings.setObjectName("DnsSectionTitle")
+        settings_lay.addWidget(lbl_settings)
 
         lbl_dur = QLabel(self.texts["duration"])
         lbl_dur.setObjectName("SectionLabel")
-        l_lay.addWidget(lbl_dur)
-
+        settings_lay.addWidget(lbl_dur)
         self.spin_dur = QSpinBox()
         self.spin_dur.setRange(5, 3600)
-        self.spin_dur.setValue(10)
+        self.spin_dur.setValue(15)
         self.spin_dur.setSuffix(f" {self.texts['sec']}")
-        l_lay.addWidget(self.spin_dur)
+        settings_lay.addWidget(self.spin_dur)
 
         lbl_view = QLabel(self.texts["view_mode"])
         lbl_view.setObjectName("SectionLabel")
-        l_lay.addWidget(lbl_view)
-
+        settings_lay.addWidget(lbl_view)
         self.combo_view = QComboBox()
         self.combo_view.addItem(self.texts["separate"], "separate")
         self.combo_view.addItem(self.texts["combined"], "combined")
         self.combo_view.setCurrentIndex(1)
-        l_lay.addWidget(self.combo_view)
+        settings_lay.addWidget(self.combo_view)
+        l_lay.addWidget(settings_card)
 
         self.btn_start = QPushButton(self.texts["start_test"])
         self.btn_start.setObjectName("ConnectBtn")
+        self.btn_start.setMinimumHeight(40)
         self.btn_start.clicked.connect(self.toggle_test)
         l_lay.addWidget(self.btn_start)
 
-        right_panel = QFrame()
+        # ستون نمودار و کارت‌های شاخص
+        right_panel = QWidget()
         right_lay = QVBoxLayout(right_panel)
         right_lay.setContentsMargins(0, 0, 0, 0)
-        right_lay.setSpacing(10)
+        right_lay.setSpacing(9)
+
+        stats_row = QHBoxLayout()
+        stats_row.setSpacing(8)
+
+        def make_stat_card(title, value, accent):
+            card = QFrame()
+            card.setObjectName("TestStatCard")
+            card.setStyleSheet(
+                f"QFrame#TestStatCard {{ background: {DARK_CARD}; border: 1px solid {BORDER_COLOR}; border-radius: 10px; }}"
+                f"QLabel#TestStatTitle {{ color: {TEXT_SECONDARY}; font-size: 8px; font-weight: 800; border: none; }}"
+                f"QLabel#TestStatValue {{ color: {accent}; font-size: 17px; font-weight: 900; border: none; }}"
+            )
+            lay = QVBoxLayout(card)
+            lay.setContentsMargins(10, 8, 10, 8)
+            lay.setSpacing(3)
+            title_lbl = QLabel(title)
+            title_lbl.setObjectName("TestStatTitle")
+            value_lbl = QLabel(value)
+            value_lbl.setObjectName("TestStatValue")
+            lay.addWidget(title_lbl)
+            lay.addWidget(value_lbl)
+            return card, value_lbl
+
+        selected_card, self.lbl_selected_stat = make_stat_card(
+            self.texts["selected_stat"], "0", NEON_BLUE
+        )
+        online_card, self.lbl_online_stat = make_stat_card(
+            self.texts["online_stat"], "0/0", NEON_GREEN
+        )
+        average_card, self.lbl_avg_stat = make_stat_card(
+            self.texts["average_stat"], "—", NEON_BLUE
+        )
+        stats_row.addWidget(selected_card, stretch=1)
+        stats_row.addWidget(online_card, stretch=1)
+        stats_row.addWidget(average_card, stretch=1)
+        right_lay.addLayout(stats_row)
 
         scroll_right = QScrollArea()
         scroll_right.setWidgetResizable(True)
-        scroll_right.setStyleSheet("border: none;")
+        scroll_right.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_right.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            "QScrollBar:vertical { background: transparent; width: 7px; margin: 2px; }"
+            "QScrollBar::handle:vertical { background: #363D4E; border-radius: 3px; min-height: 25px; }"
+        )
         self.graphs_container = QWidget()
+        self.graphs_container.setStyleSheet("background: transparent;")
         self.graphs_layout = QVBoxLayout(self.graphs_container)
-        self.graphs_layout.setContentsMargins(0, 0, 4, 0)
+        self.graphs_layout.setContentsMargins(0, 0, 5, 0)
         self.graphs_layout.setSpacing(10)
         self.graphs_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         scroll_right.setWidget(self.graphs_container)
-        right_lay.addWidget(scroll_right)
+        right_lay.addWidget(scroll_right, stretch=1)
 
-        avg_frame = QFrame()
-        avg_frame.setObjectName("PanelFrame")
-        avg_lay = QHBoxLayout(avg_frame)
-        avg_lay.setContentsMargins(12, 10, 12, 10)
-        self.lbl_global_avg = QLabel(f"{self.texts['global_avg']} 0.0 ms")
-        self.lbl_global_avg.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
-        self.lbl_global_avg.setStyleSheet(f"color: {NEON_BLUE};")
+        # حالت خالی اولیه
+        self.empty_state = QFrame()
+        self.empty_state.setObjectName("TestEmptyState")
+        self.empty_state.setStyleSheet(
+            f"QFrame#TestEmptyState {{ background: {DARK_CARD}; border: 1px dashed #3A4152; border-radius: 12px; }}"
+            f"QLabel#EmptyTitle {{ color: {TEXT_PRIMARY}; font-size: 13px; font-weight: 800; border: none; }}"
+            f"QLabel#EmptyHint {{ color: {TEXT_SECONDARY}; font-size: 10px; border: none; }}"
+        )
+        empty_lay = QVBoxLayout(self.empty_state)
+        empty_lay.setContentsMargins(20, 28, 20, 28)
+        empty_lay.setSpacing(9)
+        empty_lay.addStretch()
+        empty_title = QLabel("DNS BENCHMARK" if current_lang == "en" else "آزمایش عملکرد DNS")
+        empty_title.setObjectName("EmptyTitle")
+        empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_hint = QLabel(self.texts["waiting"])
+        empty_hint.setObjectName("EmptyHint")
+        empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_hint.setWordWrap(True)
+        empty_lay.addWidget(empty_title)
+        empty_lay.addWidget(empty_hint)
+        empty_lay.addStretch()
+        self.graphs_layout.addWidget(self.empty_state)
+
+        footer = QFrame()
+        footer.setObjectName("TestFooter")
+        footer.setStyleSheet(
+            f"QFrame#TestFooter {{ background: #171A22; border: 1px solid {BORDER_COLOR}; border-radius: 8px; }}"
+            f"QLabel#TestFooterText {{ color: {TEXT_SECONDARY}; font-size: 9px; border: none; }}"
+        )
+        footer_lay = QHBoxLayout(footer)
+        footer_lay.setContentsMargins(10, 7, 10, 7)
+        self.lbl_global_avg = QLabel(f"{self.texts['global_avg']} —")
+        self.lbl_global_avg.setStyleSheet(f"color: {NEON_BLUE}; font-size: 10px; font-weight: 800; border: none;")
         self.lbl_global_avg.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        avg_lay.addWidget(self.lbl_global_avg)
-        right_lay.addWidget(avg_frame)
+        footer_lay.addWidget(self.lbl_global_avg)
+        query_hint = QLabel(self.texts["query_hint"])
+        query_hint.setObjectName("TestFooterText")
+        query_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        footer_lay.addWidget(query_hint)
+        right_lay.addWidget(footer)
 
         content_row.addWidget(left_panel)
         content_row.addWidget(right_panel, stretch=1)
-        self.body_layout.addLayout(content_row)
+        self.body_layout.addLayout(content_row, stretch=1)
+        self._intro_widgets = [hero, left_panel, right_panel]
+        self.update_summary()
 
-    def on_dns_selection_changed(self):
-        self.recalc_global_average()
+    def _play_content_fade(self, effect):
+        if self._is_closing_animated or effect is None:
+            return
+        animation = QPropertyAnimation(effect, b"opacity", self)
+        animation.setDuration(420)
+        animation.setStartValue(effect.opacity())
+        animation.setEndValue(1.0)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._content_animations.append(animation)
+        animation.start()
+
+    def _animate_panel_contents(self):
+        """ورود مرحله‌ای هدر و دو ستون پنل تست DNS."""
+        self._intro_effects.clear()
+        for widget in self._intro_widgets:
+            if widget is None:
+                continue
+            effect = QGraphicsOpacityEffect(widget)
+            effect.setOpacity(0.0)
+            widget.setGraphicsEffect(effect)
+            self._intro_effects.append(effect)
+
+        for index, effect in enumerate(self._intro_effects):
+            QTimer.singleShot(75 + index * 95, lambda fx=effect: self._play_content_fade(fx))
+
+    def _animate_test_widget_in(self, widget, delay_ms=0):
+        """ورود تدریجی نمودارها و راهنمای نمودار، با تأخیر پلکانی."""
+        effect = QGraphicsOpacityEffect(widget)
+        effect.setOpacity(0.0)
+        widget.setGraphicsEffect(effect)
+
+        def start_animation(fx=effect):
+            if self._is_closing_animated or not widget.isVisible():
+                return
+            animation = QPropertyAnimation(fx, b"opacity", self)
+            animation.setDuration(460)
+            animation.setStartValue(0.0)
+            animation.setEndValue(1.0)
+            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._test_widget_animations.append(animation)
+            animation.start()
+
+        QTimer.singleShot(max(0, delay_ms), start_animation)
+
+    def show_docked(self):
+        """بازشدن پنل تست با حرکت طولانی‌تر و Fade نرم‌تر از پنل‌های معمولی."""
+        pre_target = self._compute_target_rect()
+        self._ensure_main_room(pre_target.width(), pre_target.height())
+        target = self._compute_target_rect()
+
+        start_rect = QRect(target)
+        start_rect.moveLeft(target.left() + 46)
+        start_rect.translate(0, 7)
+
+        self.setGeometry(start_rect)
+        self.setWindowOpacity(0.0)
+        self.show()
+        self.raise_()
+
+        anim_geo = QPropertyAnimation(self, b"geometry", self)
+        anim_geo.setDuration(460)
+        anim_geo.setStartValue(start_rect)
+        anim_geo.setEndValue(target)
+        anim_geo.setEasingCurve(QEasingCurve.Type.OutQuart)
+
+        anim_op = QPropertyAnimation(self, b"windowOpacity", self)
+        anim_op.setDuration(390)
+        anim_op.setStartValue(0.0)
+        anim_op.setEndValue(1.0)
+        anim_op.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        self.anim_group = QParallelAnimationGroup(self)
+        self.anim_group.addAnimation(anim_geo)
+        self.anim_group.addAnimation(anim_op)
+        self.anim_group.start()
+        QTimer.singleShot(45, self._animate_panel_contents)
+
+    def animated_close(self):
+        """بستن پنل تست با اسلاید و Fade خروجی نرم."""
+        if self._is_closing_animated:
+            return
+        self._is_closing_animated = True
+
+        current = self.geometry()
+        end_rect = QRect(current)
+        end_rect.moveLeft(current.left() + 34)
+        end_rect.translate(0, 5)
+
+        anim_geo = QPropertyAnimation(self, b"geometry", self)
+        anim_geo.setDuration(330)
+        anim_geo.setStartValue(current)
+        anim_geo.setEndValue(end_rect)
+        anim_geo.setEasingCurve(QEasingCurve.Type.InCubic)
+
+        anim_op = QPropertyAnimation(self, b"windowOpacity", self)
+        anim_op.setDuration(300)
+        anim_op.setStartValue(self.windowOpacity())
+        anim_op.setEndValue(0.0)
+        anim_op.setEasingCurve(QEasingCurve.Type.InCubic)
+
+        self.anim_group = QParallelAnimationGroup(self)
+        self.anim_group.addAnimation(anim_geo)
+        self.anim_group.addAnimation(anim_op)
+        self.anim_group.finished.connect(self.close)
+        self.anim_group.start()
+
+    def set_all_dns_selected(self, selected):
+        for checkbox in self.dns_checks.values():
+            checkbox.setChecked(selected)
+        self.update_summary()
+
+    def on_dns_selection_changed(self, *_args):
+        self.update_summary()
+
+    def update_dns_status(self, name, online_count, total_count):
+        self.dns_status[name] = (online_count, total_count)
+        status_label = self.status_labels.get(name)
+        if status_label:
+            status_label.setToolTip(
+                f"DNS endpoints responding on this network: {online_count}/{total_count}"
+            )
+            if online_count > 0:
+                status_label.setText(f"{online_count}/{total_count}")
+                status_label.setStyleSheet(
+                    f"color: {NEON_GREEN}; background: rgba(57,255,20,0.10); border: 1px solid rgba(57,255,20,0.25); "
+                    "border-radius: 6px; padding: 3px 6px; font-size: 8px; font-weight: 800;"
+                )
+            else:
+                status_label.setText(self.texts["offline"])
+                status_label.setStyleSheet(
+                    f"color: #FF7588; background: rgba(239,35,60,0.10); border: 1px solid rgba(239,35,60,0.25); "
+                    "border-radius: 6px; padding: 3px 6px; font-size: 8px; font-weight: 800;"
+                )
+        self.update_summary()
+
+    def update_summary(self):
+        selected_names = [
+            name for name, checkbox in self.dns_checks.items() if checkbox.isChecked()
+        ]
+        selected_count = len(selected_names)
+        online_count = sum(
+            1 for name in selected_names
+            if self.dns_status.get(name, (0, 0))[0] > 0
+        )
+        valid_values = [
+            self.latest_pings[name]
+            for name in selected_names
+            if self.latest_pings.get(name, -1) > 0
+        ]
+        average = sum(valid_values) / len(valid_values) if valid_values else None
+
+        self.lbl_selected_count.setText(str(selected_count))
+        self.lbl_selected_stat.setText(str(selected_count))
+        self.lbl_online_stat.setText(f"{online_count}/{selected_count}")
+        self.lbl_avg_stat.setText(f"{average:.1f} ms" if average is not None else "—")
+        self.lbl_global_avg.setText(
+            f"{self.texts['global_avg']} {average:.1f} ms" if average is not None
+            else f"{self.texts['global_avg']} —"
+        )
 
     def clear_right_panel(self):
-        for i in reversed(range(self.graphs_layout.count())):
-            item = self.graphs_layout.itemAt(i)
-            if item.widget():
-                item.widget().deleteLater()
-            elif item.layout():
-                lay = item.layout()
-                while lay.count():
-                    sub_item = lay.takeAt(0)
+        # اگر تست سریعاً دوباره اجرا شد، انیمیشن‌های نمودارهای قبلی متوقف شوند.
+        for animation in self._test_widget_animations:
+            if animation.state() == QPropertyAnimation.State.Running:
+                animation.stop()
+        self._test_widget_animations.clear()
+
+        for graph in list(self.graphs.values()) + ([self.combined_graph] if self.combined_graph else []):
+            if graph is not None:
+                graph.close_maximized()
+        while self.graphs_layout.count():
+            item = self.graphs_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+            elif item.layout() is not None:
+                sub_layout = item.layout()
+                while sub_layout.count():
+                    sub_item = sub_layout.takeAt(0)
                     if sub_item.widget():
                         sub_item.widget().deleteLater()
-                self.graphs_layout.removeItem(lay)
 
     def toggle_test(self):
         if self.ping_worker and self.ping_worker.isRunning():
             self.ping_worker.running = False
             self.reset_test_controls()
+            self.lbl_test_state.setText(self.texts["completed"])
             return
 
         to_test = {}
-        for i in range(self.chk_layout.count()):
-            w = self.chk_layout.itemAt(i).widget()
-            if isinstance(w, QCheckBox) and w.isChecked():
-                name = w.text()
-                to_test[name] = self.categories[self.current_cat][name][0]
+        for name, checkbox in self.dns_checks.items():
+            if checkbox.isChecked():
+                addresses = self.categories[self.current_cat].get(name, [])
+                addresses = [str(ip).strip() for ip in addresses if str(ip).strip()]
+                if addresses:
+                    to_test[name] = addresses
 
         if not to_test:
+            QMessageBox.information(self, self.texts["test_title"], self.texts["empty_selection"])
             return
 
         self.clear_right_panel()
         self.graphs.clear()
-        self.latest_pings.clear()
+        self.latest_pings = {name: -1.0 for name in to_test}
         self.combined_graph = None
+        self.dns_status = {name: (0, len(addresses)) for name, addresses in to_test.items()}
+        for name in to_test:
+            status_label = self.status_labels.get(name)
+            if status_label:
+                status_label.setText(self.texts["waiting_short"])
+                status_label.setStyleSheet("")
+
         self.combo_view.setEnabled(False)
         self.spin_dur.setEnabled(False)
 
-        dur = self.spin_dur.value()
+        duration = self.spin_dur.value()
         view_mode = self.combo_view.currentData()
 
         if view_mode == "separate":
-            for i, (name, ip) in enumerate(to_test.items()):
+            for i, (name, addresses) in enumerate(to_test.items()):
                 color = self.colors[i % len(self.colors)]
-                graph_widget = SingleDnsGraph(name, ip, color, self.texts, duration=dur)
+                graph_widget = SingleDnsGraph(name, " / ".join(addresses), color, self.texts, duration=duration)
                 self.graphs_layout.addWidget(graph_widget)
                 self.graphs[name] = graph_widget
-                self.latest_pings[name] = 0.0
+                self._animate_test_widget_in(graph_widget, delay_ms=55 + i * 75)
         else:
             dns_info = {}
-            for i, (name, ip) in enumerate(to_test.items()):
+            for i, (name, addresses) in enumerate(to_test.items()):
                 dns_info[name] = {
                     "color": self.colors[i % len(self.colors)],
                     "data": [],
                     "visible": True,
+                    "ip": addresses[0],
                 }
-                self.latest_pings[name] = 0.0
 
-            self.combined_graph = CombinedDnsGraph(dns_info, self.texts, duration=dur)
+            self.combined_graph = CombinedDnsGraph(dns_info, self.texts, duration=duration)
             self.graphs_layout.addWidget(self.combined_graph)
+            self._animate_test_widget_in(self.combined_graph, delay_ms=65)
 
             toggle_panel = QFrame()
             toggle_panel.setObjectName("PanelFrame")
             toggle_lay = QGridLayout(toggle_panel)
+            toggle_lay.setContentsMargins(10, 8, 10, 8)
+            toggle_lay.setHorizontalSpacing(12)
+            toggle_lay.setVerticalSpacing(7)
 
             row, col = 0, 0
             for name, info in dns_info.items():
-                chk = QCheckBox(name)
-                chk.setChecked(True)
-                chk.setStyleSheet(f"color: {info['color']}; font-weight: bold;")
-                chk.stateChanged.connect(
+                checkbox = QCheckBox(name)
+                checkbox.setChecked(True)
+                checkbox.setStyleSheet(f"color: {info['color']}; font-weight: bold;")
+                checkbox.stateChanged.connect(
                     lambda state, n=name: self.on_combined_dns_toggled(
                         n, state == Qt.CheckState.Checked.value
                     )
                 )
-                toggle_lay.addWidget(chk, row, col)
+                toggle_lay.addWidget(checkbox, row, col)
                 col += 1
                 if col > 2:
                     col = 0
                     row += 1
-
             self.graphs_layout.addWidget(toggle_panel)
+            self._animate_test_widget_in(toggle_panel, delay_ms=190)
 
         self.graphs_layout.addStretch()
+        self.update_summary()
 
+        self.lbl_test_state.setText(self.texts["testing"])
+        self.lbl_test_state.setStyleSheet(
+            "background: rgba(0,229,255,0.10); color: #00E5FF; border: 1px solid rgba(0,229,255,0.35); "
+            "border-radius: 9px; padding: 5px 10px; font-size: 10px; font-weight: 800;"
+        )
         self.btn_start.setText(self.texts["stop_test"])
         self.btn_start.setObjectName("DisconnectBtn")
         self.btn_start.style().unpolish(self.btn_start)
         self.btn_start.style().polish(self.btn_start)
 
-        self.ping_worker = PingWorker(to_test, dur)
+        self.ping_worker = PingWorker(to_test, duration)
         self.ping_worker.result_signal.connect(self.update_graph_data)
+        self.ping_worker.status_signal.connect(self.update_dns_status)
         self.ping_worker.finished_signal.connect(self.on_ping_finish)
         self.ping_worker.start()
 
@@ -1913,33 +2790,35 @@ class PingTestDialog(DockedSidePanel):
             self.recalc_global_average()
 
     def recalc_global_average(self):
-        active_pings = []
-        view_mode = self.combo_view.currentData()
-
-        if view_mode == "combined" and self.combined_graph:
-            for name, info in self.combined_graph.dns_data.items():
-                if info["visible"] and name in self.latest_pings and self.latest_pings[name] > 0:
-                    active_pings.append(self.latest_pings[name])
+        if self.combined_graph:
+            selected_names = [
+                name for name, info in self.combined_graph.dns_data.items()
+                if info["visible"]
+            ]
         else:
-            for i in range(self.chk_layout.count()):
-                w = self.chk_layout.itemAt(i).widget()
-                if isinstance(w, QCheckBox) and w.isChecked():
-                    name = w.text()
-                    if name in self.latest_pings and self.latest_pings[name] > 0:
-                        active_pings.append(self.latest_pings[name])
-
-        if active_pings:
-            avg = sum(active_pings) / len(active_pings)
-            self.lbl_global_avg.setText(f"{self.texts['global_avg']} {avg:.1f} ms")
-        else:
-            self.lbl_global_avg.setText(f"{self.texts['global_avg']} 0.0 ms")
+            selected_names = [
+                name for name, checkbox in self.dns_checks.items()
+                if checkbox.isChecked()
+            ]
+        valid_values = [
+            self.latest_pings[name]
+            for name in selected_names
+            if self.latest_pings.get(name, -1) > 0
+        ]
+        average = sum(valid_values) / len(valid_values) if valid_values else None
+        self.lbl_avg_stat.setText(f"{average:.1f} ms" if average is not None else "—")
+        self.lbl_global_avg.setText(
+            f"{self.texts['global_avg']} {average:.1f} ms" if average is not None
+            else f"{self.texts['global_avg']} —"
+        )
 
     def update_graph_data(self, name, ping_val, elapsed):
         self.latest_pings[name] = ping_val
-        if self.combined_graph:
-            self.combined_graph.add_data(name, ping_val, elapsed)
-        elif name in self.graphs:
-            self.graphs[name].add_data(ping_val, elapsed)
+        if ping_val > 0:
+            if self.combined_graph:
+                self.combined_graph.add_data(name, ping_val, elapsed)
+            elif name in self.graphs:
+                self.graphs[name].add_data(ping_val, elapsed)
         self.recalc_global_average()
 
     def reset_test_controls(self):
@@ -1952,11 +2831,19 @@ class PingTestDialog(DockedSidePanel):
 
     def on_ping_finish(self):
         self.reset_test_controls()
+        self.lbl_test_state.setText(self.texts["completed"])
+        self.lbl_test_state.setStyleSheet(
+            "background: rgba(57,255,20,0.10); color: #39FF14; border: 1px solid rgba(57,255,20,0.30); "
+            "border-radius: 9px; padding: 5px 10px; font-size: 10px; font-weight: 800;"
+        )
 
     def closeEvent(self, event):
+        for graph in list(self.graphs.values()) + ([self.combined_graph] if self.combined_graph else []):
+            if graph is not None:
+                graph.close_maximized()
         if self.ping_worker and self.ping_worker.isRunning():
             self.ping_worker.running = False
-            self.ping_worker.wait(500)
+            self.ping_worker.wait(1800)
         super().closeEvent(event)
 
 
@@ -1971,7 +2858,9 @@ class MainApp(QMainWindow):
         # رفرنس پنل‌های متصل به پنجره اصلی
         self.ping_panel = None
         self.traffic_panel = None
-        self.bottom_panel = None
+        self.bottom_panel = None  # پنل‌های موقت پایین، مثل افزودن DNS
+        self.developer_panel = None
+        self.settings_panel = None
 
         if PORTABLE_MODE:
             base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -1981,6 +2870,30 @@ class MainApp(QMainWindow):
             os.makedirs(app_data_path, exist_ok=True)
             self.data_file = os.path.join(app_data_path, "dns_data.json")
 
+        self.retired_default_dns_names = {
+            # موارد قدیمی قبلی
+            "Iran Server", "Mizbanfa (Ir)", "Cloudflare Gaming", "Google Gaming", "Level3", "Verisign",
+            # DNSهایی که کاربر درخواست حذف آن‌ها را داده است (نام انگلیسی و فارسی)
+            "Pishgaman (Ir)", "Pishgaman", "پیشگامان",
+            "Pars Online (Ir)", "Pars Online", "پارس آنلاین", "پارس انلاین",
+            "Host Iran", "HostIran", "هاست ایران",
+            "Radar Game", "Radar", "رادار گیم", "رادار گیمینگ",
+            "403 Online", "403", "403 آنلاین", "403 انلاین",
+            "AdGuard DNS", "AdGuard", "ادگارد dns", "ادگارد دی ان اس",
+        }
+
+        def normalize_dns_name(name):
+            value = str(name).strip().casefold()
+            value = value.replace("ي", "ی").replace("ك", "ک")
+            value = value.replace("ـ", "").replace("‌", " ")
+            value = value.replace("_", " ").replace("-", " ")
+            return " ".join(value.split())
+
+        self._retired_dns_keys = {
+            normalize_dns_name(name) for name in self.retired_default_dns_names
+        }
+        self._normalize_dns_name = normalize_dns_name
+
         self.default_categories = {
             "Default": {
                 # International DNS
@@ -1988,24 +2901,11 @@ class MainApp(QMainWindow):
                 "Cloudflare": ["1.1.1.1", "1.0.0.1"],
                 "OpenDNS": ["208.67.222.222", "208.67.220.220"],
                 "Quad9": ["9.9.9.9", "149.112.112.112"],
-                "AdGuard DNS": ["94.140.14.14", "94.140.15.15"],
                 "Comodo Secure DNS": ["8.26.56.26", "8.20.247.20"],
-                # Iranian DNS
+                # Iranian DNS — private-range services may only work on supported Iranian ISPs.
                 "Shecan (Ir)": ["178.22.122.100", "185.51.200.2"],
                 "Electro (Ir)": ["78.157.42.100", "78.157.42.101"],
-                "403 Online": ["10.202.10.202", "10.202.10.102"],
-                "Radar Game": ["10.202.10.10", "10.202.10.11"],
                 "Begzar (Ir)": ["185.55.226.26", "185.55.225.25"],
-                "Host Iran": ["185.143.233.10", "185.143.234.10"],
-                "Iran Server": ["185.116.161.25", "185.116.162.25"],
-                "Pishgaman (Ir)": ["5.200.200.200", "5.200.200.201"],
-                "Pars Online (Ir)": ["91.99.101.20", "91.99.101.21"],
-                "Mizbanfa (Ir)": ["185.143.233.5", "185.143.234.5"],
-                # Gaming DNS
-                "Cloudflare Gaming": ["1.1.1.1", "1.0.0.1"],
-                "Google Gaming": ["8.8.8.8", "8.8.4.4"],
-                "Level3": ["4.2.2.1", "4.2.2.2"],
-                "Verisign": ["64.6.64.6", "64.6.65.6"],
                 # Privacy DNS
                 "ControlD": ["76.76.2.0", "76.76.10.0"],
                 "CleanBrowsing": ["185.228.168.9", "185.228.169.9"],
@@ -2018,11 +2918,18 @@ class MainApp(QMainWindow):
 
         self.categories = {cat: items.copy() for cat, items in self.default_categories.items()}
         for cat, dns_dict in loaded_categories.items():
+            if not isinstance(dns_dict, dict):
+                continue
+            # حذف موارد درخواستی از تمام دسته‌ها، حتی اگر قبلاً در dns_data.json ذخیره شده باشند.
+            cleaned_dns = {
+                dns_name: ips for dns_name, ips in dns_dict.items()
+                if self._normalize_dns_name(dns_name) not in self._retired_dns_keys
+            }
             if cat not in self.categories:
-                self.categories[cat] = dns_dict
+                self.categories[cat] = cleaned_dns
             else:
-                for dns_name, ips in dns_dict.items():
-                    if dns_name not in self.default_categories[cat]:
+                for dns_name, ips in cleaned_dns.items():
+                    if dns_name not in self.default_categories.get(cat, {}):
                         self.categories[cat][dns_name] = ips
 
         self.lang = self.app_data.get("language", "en")
@@ -2037,6 +2944,7 @@ class MainApp(QMainWindow):
         self.update_texts()
         self.load_categories()
         self.get_adapters()
+        self.save_data()
 
     def apply_direction(self):
         direction = (
@@ -2211,12 +3119,17 @@ class MainApp(QMainWindow):
         btn.style().polish(btn)
 
     def _sync_all_docked_panels(self):
-        if self.ping_panel and self.ping_panel.isVisible():
-            self.ping_panel.sync_position()
-        if self.traffic_panel and self.traffic_panel.isVisible():
-            self.traffic_panel.sync_position()
-        if self.bottom_panel and self.bottom_panel.isVisible():
-            self.bottom_panel.sync_position()
+        # ترتیب مهم است: مانیتورینگ، سپس سازنده و در آخر تنظیماتِ زیر آن.
+        panels = (
+            self.ping_panel,
+            self.traffic_panel,
+            self.developer_panel,
+            self.settings_panel,
+            self.bottom_panel,
+        )
+        for panel in panels:
+            if panel and panel.isVisible():
+                panel.sync_position()
 
     def moveEvent(self, event):
         super().moveEvent(event)
@@ -2229,23 +3142,29 @@ class MainApp(QMainWindow):
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
+            panels = (
+                self.ping_panel,
+                self.traffic_panel,
+                self.developer_panel,
+                self.settings_panel,
+                self.bottom_panel,
+            )
             if self.isMinimized():
-                for p in (self.ping_panel, self.traffic_panel, self.bottom_panel):
-                    if p and p.isVisible():
-                        p.hide()
+                for panel in panels:
+                    if panel and panel.isVisible():
+                        panel.hide()
             else:
-                for p in (self.ping_panel, self.traffic_panel, self.bottom_panel):
-                    if p and not p.isVisible():
-                        p.show()
+                for panel in panels:
+                    if panel and not panel.isVisible():
+                        panel.show()
                 self._sync_all_docked_panels()
 
     def _close_bottom_panel(self):
+        """فقط پنل موقت پایین (مانند افزودن DNS) را می‌بندد."""
         if self.bottom_panel:
             old = self.bottom_panel
             self.bottom_panel = None
             old.animated_close()
-        self._set_btn_active(self.btn_set, False)
-        self._set_btn_active(self.btn_dev, False)
 
     # ------------------------------------------
     # کنترل باز و بسته شدن پنل‌های متصل با انیمیشن
@@ -2277,56 +3196,96 @@ class MainApp(QMainWindow):
         self.traffic_panel.closed_signal.connect(self._on_traffic_closed)
         self._set_btn_active(self.btn_mon, True)
         self.traffic_panel.show_docked()
-        # پنل سازنده با انیمیشن به زیر مانیتورینگ منتقل شود.
-        if isinstance(self.bottom_panel, DeveloperDockedPanel) and self.bottom_panel.isVisible():
-            self.bottom_panel.animate_to_target(300)
+
+        # هر دو پنل به‌صورت هماهنگ به موقعیت جدید منتقل می‌شوند.
+        if self.developer_panel and self.developer_panel.isVisible():
+            self.developer_panel.animate_to_target(300)
+        if self.settings_panel and self.settings_panel.isVisible():
+            self.settings_panel.animate_to_target(330)
         self._sync_all_docked_panels()
 
     def _on_traffic_closed(self):
         self.traffic_panel = None
         self._set_btn_active(self.btn_mon, False)
-        # پس از بسته‌شدن کامل مانیتورینگ، پنل سازنده نرم به موقعیت بالایی برگردد.
-        if self.bottom_panel and isinstance(self.bottom_panel, DeveloperDockedPanel):
-            self.bottom_panel.animate_to_target(300)
+        # پس از بسته‌شدن مانیتورینگ، سازنده و تنظیمات نرم به موقعیت قبلی برمی‌گردند.
+        if self.developer_panel and self.developer_panel.isVisible():
+            self.developer_panel.animate_to_target(300)
+        if self.settings_panel and self.settings_panel.isVisible():
+            self.settings_panel.animate_to_target(330)
+
+    def _on_settings_panel_closed(self, panel):
+        if self.settings_panel is panel:
+            self.settings_panel = None
+        self._set_btn_active(self.btn_set, False)
 
     def toggle_settings_panel(self):
-        """باز/بسته کردن پنل تنظیمات متصل به پایین پنجره اصلی"""
-        was_settings = isinstance(self.bottom_panel, SettingsDockedPanel) and self.bottom_panel.isVisible()
-        self._close_bottom_panel()
-        if was_settings:
+        """تنظیمات را سمت راست و زیر Developer (در صورت باز بودن) نمایش می‌دهد."""
+        current = self.settings_panel
+        if current and current.isVisible() and not current._is_closing_animated:
+            current.animated_close()
+            return
+        if current and current._is_closing_animated:
             return
 
+        # پنل‌های موقت پایین، مانند افزودن DNS، جایگاه جداگانه خود را دارند.
+        # تنظیمات مستقل است و در ستون سمت راست نمایش داده می‌شود.
+        self._close_bottom_panel()
+
         panel = SettingsDockedPanel(self, self.categories.keys(), self.lang)
+        self.settings_panel = panel
         panel.settings_saved.connect(self._on_settings_saved)
-        panel.closed_signal.connect(lambda: self._set_btn_active(self.btn_set, False))
-        self.bottom_panel = panel
+        panel.closed_signal.connect(lambda p=panel: self._on_settings_panel_closed(p))
         self._set_btn_active(self.btn_set, True)
         panel.show_docked()
 
     def toggle_add_panel(self):
-        """باز/بسته کردن پنل افزودن DNS متصل به پایین پنجره اصلی"""
+        """باز/بسته کردن پنل افزودن DNS؛ با تنظیمات جایگاه پایینی مشترک دارد."""
         was_add = isinstance(self.bottom_panel, AddDnsDockedPanel) and self.bottom_panel.isVisible()
         self._close_bottom_panel()
         if was_add:
             return
+
+        # رفتار قبلی حفظ می‌شود: باز کردن افزودن DNS، پنل تنظیمات را می‌بندد.
+        if self.settings_panel and self.settings_panel.isVisible():
+            self.settings_panel.animated_close()
 
         panel = AddDnsDockedPanel(self, self.categories.keys(), self.lang)
         panel.dns_added.connect(self._on_dns_added)
         self.bottom_panel = panel
         panel.show_docked()
 
+    def _on_developer_panel_closed(self, panel):
+        if self.developer_panel is panel:
+            self.developer_panel = None
+        self._set_btn_active(self.btn_dev, False)
+        # تنظیمات به‌جای رفتن زیر پنجره، نرم به بالای ستون سمت راست
+        # (یا زیر مانیتورینگ، اگر باز باشد) منتقل می‌شود.
+        if self.settings_panel and self.settings_panel.isVisible():
+            self.settings_panel.animate_to_target(330)
+
     def toggle_dev_panel(self):
-        """باز/بسته کردن پنل سازنده؛ زیر مانیتورینگ یا بالای سمت راست پنجره اصلی"""
-        was_dev = isinstance(self.bottom_panel, DeveloperDockedPanel) and self.bottom_panel.isVisible()
-        self._close_bottom_panel()
-        if was_dev:
+        """پنل سازنده؛ تنظیماتِ باز را با انیمیشن به زیر خود منتقل می‌کند."""
+        current = self.developer_panel
+        if current and current.isVisible() and not current._is_closing_animated:
+            current.animated_close()
+            # با شروع بسته‌شدن، تنظیمات دیگر به سازنده متصل نیست و نرم جابه‌جا می‌شود.
+            if self.settings_panel and self.settings_panel.isVisible():
+                self.settings_panel.animate_to_target(330)
+            return
+        if current and current._is_closing_animated:
             return
 
+        self._close_bottom_panel()
+
         panel = DeveloperDockedPanel(self, self.lang)
-        panel.closed_signal.connect(lambda: self._set_btn_active(self.btn_dev, False))
-        self.bottom_panel = panel
+        self.developer_panel = panel
+        panel.closed_signal.connect(lambda p=panel: self._on_developer_panel_closed(p))
         self._set_btn_active(self.btn_dev, True)
         panel.show_docked()
+
+        # اگر تنظیمات از قبل باز است، زیر پنل سازنده قرار می‌گیرد.
+        if self.settings_panel and self.settings_panel.isVisible():
+            self.settings_panel.animate_to_target(330)
 
     def _on_dns_added(self, data: dict):
         c = data["cat"]
@@ -2348,6 +3307,11 @@ class MainApp(QMainWindow):
             self.apply_direction()
             self.update_texts()
             self.admin_warning.setVisible(not is_admin())
+            if self.developer_panel and self.developer_panel.isVisible():
+                self.developer_panel.lang = self.lang
+                self.developer_panel.texts = self.texts
+                self.developer_panel.lbl_panel_title.setText(self.texts["dev"])
+                self.developer_panel.btn_close_panel.setText(self.texts["close"])
             if self.ping_panel and self.ping_panel.isVisible():
                 self.ping_panel.close()
                 self.toggle_ping_panel()
