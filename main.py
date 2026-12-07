@@ -35,7 +35,13 @@ from PyQt6.QtGui import (
 # ==========================================
 # تنظیمات حالت پورتابل
 # ==========================================
-PORTABLE_MODE = True
+PORTABLE_MODE = False
+
+
+def _resource_path(relative_path):
+    base_path = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base_path, relative_path)
+
 
 # ==========================================
 # دیکشنری زبان‌ها (بدون ایموجی روی دکمه‌ها)
@@ -2853,7 +2859,7 @@ class PingTestDialog(DockedSidePanel):
 class MainApp(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowIcon(QIcon("logo.ico"))
+        self.setWindowIcon(QIcon(_resource_path("logo.png")))
 
         # رفرنس پنل‌های متصل به پنجره اصلی
         self.ping_panel = None
@@ -3534,6 +3540,7 @@ class MainApp(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon(_resource_path("logo.png")))
     app.setStyleSheet(STYLESHEET)
     app.setFont(QFont("Segoe UI", 9))
     win = MainApp()

@@ -100,7 +100,13 @@ You can easily:
 
 * Add more default DNS providers in the source code
 * Change colors and theme
-* Package the app as an EXE using PyInstaller
+* Package the app as a single-file EXE using PyInstaller:
+
+```powershell
+pyinstaller --noconfirm --clean --onefile --windowed --uac-admin --name ChampDnsChanger --icon logo.png --add-data "logo.png;." main.py
+```
+
+The command bundles `logo.png` for the application window and taskbar icon, uses it as the EXE icon, and requests administrator access when the EXE starts. Run it from the project directory; PyInstaller and the project dependencies must already be installed.
 
 ---
 
